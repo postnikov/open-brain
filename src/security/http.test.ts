@@ -170,4 +170,92 @@ describe('HTTP security boundary', () => {
       expect(blocked.status).toBe(403)
     } finally { for (const c of clients) await c.close(); await closeSessions(); await close(http) }
   })
+
+  describe('idle MCP sessions', () => {
+    const HOUR = 3_600_000
+    /** A raw tool call: no event stream is opened, unlike the SDK client. */
+    const callRecent = async (auth: { Host: string; Authorization: string }, id: string) => {
+      const r = await fetch(`http://${auth.Host}/mcp`, { method: 'POST', headers: { Authorization: auth.Authorization, 'mcp-session-id': id, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'brain_recent', arguments: { limit: 1 } } }) })
+      await r.text(); return r
+    }
+    async function setup(sessionIdleMs = HOUR) {
+      const clock = { t: 0 }
+      let release = () => {}
+      const gate = { slow: false }
+      const findRecent = vi.fn(async () => { if (gate.slow) await new Promise<void>(r => { release = r }); return [] })
+      const services = { repository: { findRecent }, activityLogger: { log: vi.fn(async () => {}) }, importService: { importFiles: vi.fn(), getProgress: vi.fn() } } as unknown as AppServices
+      const mutable = { ...security, authorities: [] as string[], origins: [] as string[] }
+      const { http, closeSessions, sweepSessions } = createHardenedServer(services, mutable, { sessionIdleMs, now: () => clock.t })
+      const port = await listen(http); mutable.authorities.push(`127.0.0.1:${port}`)
+      const Host = `127.0.0.1:${port}`
+      const auth = { Host, Authorization: `Bearer ${TOKEN}` }
+      const count = async () => (JSON.parse((await send(port, '/health', 'GET', auth)).body) as { sessions: number }).sessions
+      const connect = async () => {
+        const client = new Client({ name: 'idle-synthetic', version: '1' })
+        const transport = new StreamableHTTPClientTransport(new URL(`http://${Host}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } } })
+        await client.connect(transport)
+        return { client, transport }
+      }
+      /** A client that initialized and died: no DELETE, no event stream. */
+      const abandoned = async () => {
+        const r = await fetch(`http://${Host}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'dead', version: '1' } } }) })
+        await r.text(); return r.headers.get('mcp-session-id')!
+      }
+      const settle = () => new Promise(r => setTimeout(r, 50))
+      return { clock, gate, release: () => release(), port, auth, count, connect, abandoned, sweepSessions, settle, end: async () => { await closeSessions(); await close(http) } }
+    }
+
+    it('closes abandoned sessions only after the limit; the old id then gets 404', async () => {
+      const s = await setup()
+      try {
+        const id = await s.abandoned(); await s.abandoned(); await s.settle()
+        s.clock.t = HOUR - 1
+        expect(await s.sweepSessions()).toBe(0); expect(await s.count()).toBe(2)
+        s.clock.t = HOUR
+        expect(await s.sweepSessions()).toBe(2); expect(await s.count()).toBe(0)
+        expect((await send(s.port, '/mcp', 'POST', { ...s.auth, 'MCP-Session-Id': id, 'content-type': 'application/json' })).status).toBe(404)
+        expect((await send(s.port, '/mcp', 'GET', { ...s.auth, 'MCP-Session-Id': id })).status).toBe(404)
+      } finally { await s.end() }
+    })
+    it('a request restarts the count', async () => {
+      const s = await setup()
+      try {
+        const id = await s.abandoned(); await s.settle(); s.clock.t = HOUR - 1
+        expect((await callRecent(s.auth, id)).status).toBe(200)
+        await s.settle(); s.clock.t = 2 * HOUR - 2
+        expect(await s.sweepSessions()).toBe(0); expect(await s.count()).toBe(1)
+        s.clock.t = 2 * HOUR - 1
+        expect(await s.sweepSessions()).toBe(1)
+      } finally { await s.end() }
+    })
+    it('never closes a session with an open event stream or a running call', async () => {
+      const s = await setup()
+      const { client } = await s.connect()
+      try {
+        await s.settle(); s.clock.t = 100 * HOUR
+        expect(await s.sweepSessions()).toBe(0)                       // GET stream is open
+        await client.close(); await s.settle(); s.clock.t += HOUR     // the client died without DELETE
+        expect(await s.sweepSessions()).toBe(1); expect(await s.count()).toBe(0)
+      } finally { await s.end() }
+      const r = await setup()
+      try {
+        const id = await r.abandoned(); await r.settle(); r.gate.slow = true
+        const call = callRecent(r.auth, id)
+        await r.settle(); r.clock.t = 100 * HOUR
+        expect(await r.sweepSessions()).toBe(0)                       // the call is still running
+        r.release(); expect((await call).status).toBe(200)
+      } finally { await r.end() }
+    })
+    it('a new session works after the old one was closed; without a limit nothing is swept', async () => {
+      const s = await setup()
+      try {
+        await s.abandoned(); await s.settle(); s.clock.t = HOUR; expect(await s.sweepSessions()).toBe(1)
+        const { client } = await s.connect()
+        expect((await client.callTool({ name: 'brain_recent', arguments: { limit: 1 } })).isError).not.toBe(true)
+        await client.close()
+      } finally { await s.end() }
+      const off = await setup(0)
+      try { await off.abandoned(); await off.settle(); off.clock.t = 1000 * HOUR; expect(await off.sweepSessions()).toBe(0) } finally { await off.end() }
+    })
+  })
 })

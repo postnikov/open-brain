@@ -50,6 +50,12 @@ export const memoryConfigSchema = z.object({
   tier_refresh_hours: z.number().int().min(1).max(168).default(24),
 })
 
+// MCP sessions over HTTP. Agents exit without DELETE, so an abandoned session lives until this limit.
+export const httpConfigSchema = z.object({
+  session_idle_minutes: z.number().int().min(1).max(43_200).default(1440),
+  session_sweep_minutes: z.number().int().min(1).max(1440).default(10),
+})
+
 export const configSchema = z.object({
   database: databaseConfigSchema.default({}),
   openai: openaiConfigSchema.default({}),
@@ -57,6 +63,7 @@ export const configSchema = z.object({
   stream: streamConfigSchema.default({}),
   distillation: distillationConfigSchema.default({}),
   memory: memoryConfigSchema.default({}),
+  http: httpConfigSchema.default({}),
 })
 
 export type AppConfig = z.infer<typeof configSchema>

@@ -319,9 +319,12 @@ brain delete <uuid>
   "openai": { "embedding_model": "text-embedding-3-small", "metadata_model": "gpt-4o-mini" },
   "capture": { "auto_tag": true, "auto_title": true },
   "stream": { "ttl_days": 30, "cleanup_on_startup": true },
-  "distillation": { "enabled": true, "schedule": "0 3 * * *", "model": "gpt-4o-mini", "temperature": 0.3, "max_blocks_per_run": 200, "min_block_length": 50 }
+  "distillation": { "enabled": true, "schedule": "0 3 * * *", "model": "gpt-4o-mini", "temperature": 0.3, "max_blocks_per_run": 200, "min_block_length": 50 },
+  "http": { "session_idle_minutes": 1440, "session_sweep_minutes": 10 }
 }
 ```
+
+`http.session_idle_minutes`: an MCP session with no open response and no request for this long is closed; the client's next request gets 404 and it initializes a new session.
 
 ## Scripts
 

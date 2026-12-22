@@ -41,4 +41,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     cool_after_days: 30,
     tier_refresh_hours: 24,
   },
+  http: {
+    session_idle_minutes: 1440,
+    session_sweep_minutes: 10,
+  },
 }

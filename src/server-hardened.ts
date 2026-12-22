@@ -10,7 +10,8 @@ async function main() {
   const security = await loadHttpSecurity()
   const services = await bootstrapServices()
   const distillationScheduler = createDistillationScheduler(services.distillationService, services.config.distillation.schedule, services.config.distillation.enabled, services.config.distillation.retry_poll_ms)
-  const { http, closeSessions } = createHardenedServer({ ...services, distillationScheduler }, security)
+  const { session_idle_minutes, session_sweep_minutes } = services.config.http
+  const { http, closeSessions, sweepSessions } = createHardenedServer({ ...services, distillationScheduler }, security, { sessionIdleMs: session_idle_minutes * 60_000 })
   await new Promise<void>((resolve, reject) => { http.once('error', reject); http.listen(security.port, security.host, resolve) })
   distillationScheduler.start()
   const cleanup = async () => {
@@ -29,8 +30,11 @@ async function main() {
     .catch(() => console.error('Memory tier refresh failed'))
   const tierTimer = process.env.OPEN_BRAIN_MAINTENANCE !== '1' ? setInterval(() => { void refreshTiers() }, memory.tier_refresh_hours * 60 * 60 * 1000) : undefined
   if (tierTimer) void refreshTiers()
+  const sessionTimer = setInterval(() => {
+    void sweepSessions().then(n => { if (n) console.error(`MCP sessions closed after ${session_idle_minutes} min idle: ${n}`) }).catch(() => console.error('Session sweep failed'))
+  }, session_sweep_minutes * 60_000)
   const shutdown = async () => {
-    clearInterval(timer); clearInterval(tierTimer); distillationScheduler.stop(); await closeSessions()
+    clearInterval(sessionTimer); clearInterval(timer); clearInterval(tierTimer); distillationScheduler.stop(); await closeSessions()
     await new Promise<void>(resolve => http.close(() => resolve()))
     await services.pool.end()
   }
